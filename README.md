@@ -1,137 +1,67 @@
 # Agile Team Poker
 
-This monorepo contains both the **frontend** and **backend** of the Agile Team Poker Online application. It is designed to help agile teams estimate tasks collaboratively through a web-based interface. The frontend is built using **React** and hosted on **Surge**, while the backend is developed with **Express.js** and deployed via **Vercel**. We use **Firebase** as the database for storing session data.
+A free, real-time game that helps agile teams find out how they are really doing, based on [Agile Team Poker](https://dionatanmoura.com/2022/02/16/agile-team-poker-dbc-um-assessment-para-times-ageis/).
 
-## **Table of Contents**
+The organizer opens a room and shares the link. For each of 20 statements about the team, everyone secretly plays two cards: how they feel about it today, and where they think it is heading. When the round closes, all cards are revealed and the team discusses them. A report sums up the session. Your name, avatar and the rooms you joined are saved to your account, so you can return to a room without its code.
 
-- [Monorepo Architecture](#monorepo-architecture)
-- [Technologies](#technologies)
-- [Installation](#installation)
-- [Pipeline Configuration](#pipeline-configuration)
-- [Project Structure](#project-structure)
-- [Contributing](#contributing)
-- [License](#license)
+The game looks like a card room, and the front page has a practice table that needs no login: you play against three scripted teammates while the app explains what the cards and results mean.
 
-## **Monorepo Architecture**
+Built with React, TypeScript and Material UI, on Firebase (Google login, Firestore and Hosting).
 
-In this monorepo, both the frontend and backend projects coexist under a single repository. Each project is located in its own directory: `/agile-team-poker-frontend` for the React app and `/agile-team-poker-backend` for the Express.js server.
+## Run it locally
 
-### **Frontend** (React, Surge)
+You need Node.js 20+, Java 21+ and the [Firebase CLI](https://firebase.google.com/docs/cli). You don't need a Firebase project.
 
-- **Path**: `/agile-team-poker-frontend`
-- **Deployment**: The frontend is automatically deployed to Surge whenever changes are pushed to the `main` branch or a tag is created. The Surge domain is configured in the deployment pipeline.
-
-### **Backend** (Node.js, Vercel)
-
-- **Path**: `/agile-team-poker-backend`
-- **Deployment**: The backend is automatically deployed to Vercel via a scheduled cron job, ensuring it is always up to date without relying on commit triggers.
-
-### **Database**
-
-- **Firebase**: The backend uses Firebase for storing data such as session information, player details, and round history.
-
-## **Technologies**
-
-- **Frontend**:
-
-   - React.js for building the user interface
-   - Material-UI for UI components
-   - React Router for navigation
-   - TypeScript for better type safety
-   - Surge for deployment
-
-- **Backend**:
-
-   - Express.js for handling API requests
-   - UUID for generating unique room identifiers
-   - Firebase for data storage
-   - Vercel for deployment
-
-## **Installation**
-
-To install and run both projects locally, follow these steps:
-
-### **Prerequisites**
-
-- Node.js (>= 12.x)
-- npm or yarn
-
-### **Steps**
-
-1. Clone the repository:
-
-```bash {"id":"01J9DYGCBPNKV2GZGX4F82MJTQ"}
-git clone https://github.com/danielmaria/agile-team-poker-monorepo.git
-cd agile-team-poker-monorepo
-```
-
-2. Install dependencies for both projects:
-
-```bash {"id":"01J9DYGCBPNKV2GZGX4FZP6Y5C"}
-# Install frontend dependencies
-cd agile-team-poker-frontend
-npm install
-
-# Install backend dependencies
-cd ../agile-team-poker-backend
+```bash
 npm install
 ```
 
-3. Run the backend:
-
-```bash {"id":"01J9DYGCBPNKV2GZGX4HYCM5R2"}
-npm start
+```bash
+npm run emulators
 ```
 
-4. In another terminal, run the frontend:
+In another terminal:
 
-```bash {"id":"01J9DYGCBPNKV2GZGX4MMDEHBW"}
-cd ../agile-team-poker-frontend
-npm start
+```bash
+npm run start:emulators
 ```
 
-## **Pipeline Configuration**
+Run the tests with `npm test`, and the security rules tests with `npm run test:rules`.
 
-### **Frontend Pipeline**
+## Set up Firebase
 
-The frontend pipeline is configured to automatically deploy the React application to Surge. It triggers on:
+1. Create a project in the [Firebase console](https://console.firebase.google.com). The free Spark plan is enough.
+2. **Authentication > Sign-in method:** enable **Google**, and only Google.
+3. **Firestore Database:** create a database in production mode. Its location can't be changed later.
+4. **Project settings > Your apps:** add a web app. Copy `.env.example` to `.env` and fill in the values shown. They identify the project and aren't secret; the Firestore rules are what protect the data.
+5. Build and deploy, using your project ID:
 
-1. **Pushes to the `main` branch**: The application is rebuilt and deployed to a development Surge domain.
-2. **Tag creation**: The application is deployed to the production Surge domain.
-
-### **Backend Pipeline**
-
-The backend pipeline operates on a **cron schedule**:
-
-- **Deploy to Vercel**: The backend is deployed every weekday at 09:00 UTC.
-- **Stop Vercel Deployment**: The Vercel project is stopped every weekday at 20:00 UTC.
-
-### **Working Directories**
-
-Both pipelines use `working-directory` settings to ensure the correct project is deployed:
-
-- Frontend commands are executed in the `/agile-team-poker-frontend` directory.
-- Backend commands are executed in the `/agile-team-poker-backend` directory.
-
-## **Project Structure**
-
-```bash {"id":"01J9DYGCBPNKV2GZGX4PCBY3VH"}
-agile-team-poker/
-├── agile-team-poker-backend/                  # Express.js backend code
-│   ├── package.json
-│   └── ...                   # Backend source files
-├── agile-team-poker-frontend/                 # React frontend code
-│   ├── package.json
-│   └── ...                   # Frontend source files
-├── .github/                  # GitHub Actions pipeline configuration
-│   └── workflows/
-│       ├── frontend-deploy.yml
-│       ├── backend-deploy.yml
-│       └── backend-stop.yml
-├── README.md                 # Global readme (this file)
-└── package.json              # Root-level package configuration 
+```bash
+npm run build
 ```
 
-## **License**
+```bash
+firebase deploy --only firestore:rules,hosting --project YOUR_PROJECT_ID
+```
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+6. **App Check:** register the web app with reCAPTCHA Enterprise, put the site key in `REACT_APP_RECAPTCHA_SITE_KEY`, and deploy again. Once the App Check metrics show your own traffic as verified, enforce it for Firestore and Authentication. This blocks scripts that don't come from the app.
+7. If you use your own domain, add it in **Authentication > Settings > Authorized domains**.
+
+## Automatic deploys
+
+Pushing a tag deploys the app and the Firestore rules to production, once the tests pass. In GitHub, add these to the `production` environment:
+
+- **Secrets:** `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID`, and `FIREBASE_SERVICE_ACCOUNT` (the JSON key of a service account with the Firebase Hosting Admin and Firebase Rules Admin roles).
+- **Variable:** `RECAPTCHA_SITE_KEY`.
+
+## Deleting old rooms
+
+Rooms stay in the database until you delete them. The **Delete old rooms** workflow permanently deletes rooms where no round was started or closed for 90 days.
+
+1. Give the service account the **Cloud Datastore User** role as well.
+2. In GitHub, run the workflow by hand from the **Actions** tab. By default it only counts the rooms it would delete.
+3. To run it every Monday, add a **repository** variable (not an environment one) named `DELETE_OLD_ROOMS` with the value `true`. GitHub pauses scheduled workflows in public repositories after 60 days without activity; if that happens, enable it again in the **Actions** tab.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,220 @@
+rules_version = '2';
+
+// Every client is untrusted: identity, roles, vote secrecy and limits are all
+// enforced here, never only in the UI. Covered by firestore-tests/rules.test.mjs.
+//
+// rooms/{roomId}                          ownerUid, createdAt, openRoundId, roundCount, name?
+//   players/{uid}                         name, avatar, joinedAt, updatedAt
+//   rounds/{roundId}                      subjectId, status, startedAt, closedAt
+//     votes/{uid}                         mood, future, votedAt  (secret until closed)
+//     voted/{uid}                         votedAt                (public "has voted" marker)
+// limits/{uid}                            lastRoomAt, lastRoomId (room creation cooldown)
+// users/{uid}                             name, avatar, updatedAt  (private: last seat used)
+//   history/{roomId}                      name, organizer, playedAt  (private: rooms joined)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function hasExactly(fields) {
+      return request.resource.data.keys().hasOnly(fields)
+        && request.resource.data.keys().hasAll(fields);
+    }
+
+    function changesOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function roomPath(roomId) {
+      return /databases/$(database)/documents/rooms/$(roomId);
+    }
+
+    function roundPath(roomId, roundId) {
+      return /databases/$(database)/documents/rooms/$(roomId)/rounds/$(roundId);
+    }
+
+    function isMember(roomId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid));
+    }
+
+    function isOwner(roomId) {
+      return signedIn() && get(roomPath(roomId)).data.ownerUid == request.auth.uid;
+    }
+
+    // What a player last used, and the rooms they can return to. Only they can
+    // see it.
+    match /users/{uid} {
+      allow get: if isSelf(uid);
+
+      allow create, update: if isSelf(uid)
+        && hasExactly(['name', 'avatar', 'updatedAt'])
+        && validName(request.resource.data.name)
+        && validAvatar(request.resource.data.avatar)
+        && request.resource.data.updatedAt == request.time
+        && (resource == null
+          || request.time > resource.data.updatedAt + duration.value(1, 's'));
+
+      match /history/{roomId} {
+        allow read, delete: if isSelf(uid);
+
+        // Only rooms this player has really joined, which also bounds the list.
+        allow create, update: if isSelf(uid)
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(uid))
+          && hasExactly(['name', 'organizer', 'playedAt'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 40
+          && request.resource.data.organizer is bool
+          && request.resource.data.playedAt == request.time
+          && (resource == null
+            || request.time > resource.data.playedAt + duration.value(1, 's'));
+      }
+    }
+
+    function validName(name) {
+      return name is string && name.size() <= 40 && name.trim().size() > 0;
+    }
+
+    function validAvatar(avatar) {
+      return avatar is string && avatar.matches('^avatar[1-8]$');
+    }
+
+    match /limits/{uid} {
+      // Written in the same batch as the room it counts.
+      allow create, update: if isSelf(uid)
+        && hasExactly(['lastRoomAt', 'lastRoomId'])
+        && request.resource.data.lastRoomAt == request.time
+        && request.resource.data.lastRoomId is string
+        && (resource == null
+          || request.time > resource.data.lastRoomAt + duration.value(30, 's'));
+    }
+
+    match /rooms/{roomId} {
+      // No listing: knowing the random room id is the invitation.
+      allow get: if isMember(roomId);
+
+      allow create: if signedIn()
+        && roomId.matches('^[A-Za-z0-9]{20}$')
+        && request.resource.data.keys().hasAll(['ownerUid', 'createdAt', 'openRoundId', 'roundCount'])
+        && request.resource.data.keys().hasOnly(['ownerUid', 'createdAt', 'openRoundId', 'roundCount', 'name'])
+        && (!('name' in request.resource.data) || validName(request.resource.data.name))
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.openRoundId == null
+        && request.resource.data.roundCount == 0
+        && roomIsRateLimited();
+
+      allow update: if isOwner(roomId)
+        && changesOnly(['openRoundId', 'roundCount'])
+        && (opensRound() || closesRound());
+
+      function roomIsRateLimited() {
+        let limit = getAfter(/databases/$(database)/documents/limits/$(request.auth.uid)).data;
+        return limit.lastRoomAt == request.time && limit.lastRoomId == roomId;
+      }
+
+      function opensRound() {
+        return resource.data.openRoundId == null
+          && request.resource.data.openRoundId is string
+          && request.resource.data.roundCount == resource.data.roundCount + 1
+          && request.resource.data.roundCount <= 200
+          && !exists(roundPath(roomId, request.resource.data.openRoundId))
+          && getAfter(roundPath(roomId, request.resource.data.openRoundId)).data.status == 'open';
+      }
+
+      function closesRound() {
+        return resource.data.openRoundId is string
+          && request.resource.data.openRoundId == null
+          && request.resource.data.roundCount == resource.data.roundCount
+          && getAfter(roundPath(roomId, resource.data.openRoundId)).data.status == 'closed';
+      }
+
+      match /players/{uid} {
+        allow get: if isSelf(uid) || isMember(roomId);
+        allow list: if isMember(roomId);
+
+        allow create: if isSelf(uid)
+          && existsAfter(roomPath(roomId))
+          && validPlayer()
+          && request.resource.data.joinedAt == request.time;
+
+        allow update: if isSelf(uid)
+          && validPlayer()
+          && changesOnly(['name', 'avatar', 'updatedAt'])
+          && request.time > resource.data.updatedAt + duration.value(1, 's');
+
+        function validPlayer() {
+          return hasExactly(['name', 'avatar', 'joinedAt', 'updatedAt'])
+            && validName(request.resource.data.name)
+            && validAvatar(request.resource.data.avatar)
+            && request.resource.data.updatedAt == request.time;
+        }
+      }
+
+      match /rounds/{roundId} {
+        allow read: if isMember(roomId);
+
+        // The room's openRoundId changes in the same batch, which is what
+        // guarantees a single open round.
+        allow create: if isOwner(roomId)
+          && hasExactly(['subjectId', 'status', 'startedAt', 'closedAt'])
+          && request.resource.data.subjectId is int
+          && request.resource.data.subjectId >= 1
+          && request.resource.data.subjectId <= 20
+          && request.resource.data.status == 'open'
+          && request.resource.data.startedAt == request.time
+          && request.resource.data.closedAt == null
+          && get(roomPath(roomId)).data.openRoundId == null
+          && getAfter(roomPath(roomId)).data.openRoundId == roundId;
+
+        // Closing is final. Replaying a subject creates a new round.
+        allow update: if isOwner(roomId)
+          && changesOnly(['status', 'closedAt'])
+          && resource.data.status == 'open'
+          && request.resource.data.status == 'closed'
+          && request.resource.data.closedAt == request.time
+          && getAfter(roomPath(roomId)).data.openRoundId == null;
+
+        function roundStatus() {
+          return get(roundPath(roomId, roundId)).data.status;
+        }
+
+        function canVoteAs(uid) {
+          return isSelf(uid) && isMember(roomId) && roundStatus() == 'open';
+        }
+
+        match /votes/{uid} {
+          allow get: if isMember(roomId)
+            && (request.auth.uid == uid || roundStatus() == 'closed');
+          allow list: if isMember(roomId) && roundStatus() == 'closed';
+
+          allow create, update: if canVoteAs(uid)
+            && hasExactly(['mood', 'future', 'votedAt'])
+            && request.resource.data.mood in ['happy', 'neutral', 'sad']
+            && request.resource.data.future in ['up', 'neutral', 'down']
+            && request.resource.data.votedAt == request.time
+            && (resource == null
+              || request.time > resource.data.votedAt + duration.value(1, 's'))
+            && getAfter(/databases/$(database)/documents/rooms/$(roomId)/rounds/$(roundId)/voted/$(uid)).data.votedAt == request.time;
+        }
+
+        match /voted/{uid} {
+          allow read: if isMember(roomId);
+
+          allow create, update: if canVoteAs(uid)
+            && hasExactly(['votedAt'])
+            && request.resource.data.votedAt == request.time
+            && getAfter(/databases/$(database)/documents/rooms/$(roomId)/rounds/$(roundId)/votes/$(uid)).data.votedAt == request.time;
+        }
+      }
+    }
+  }
+}

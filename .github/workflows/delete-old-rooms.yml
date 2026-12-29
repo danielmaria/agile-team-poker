@@ -1,0 +1,41 @@
+# Permanently deletes rooms without activity for 90 days. The schedule only runs
+# when the repository variable DELETE_OLD_ROOMS is "true".
+name: Delete old rooms
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only count the rooms, delete nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency: delete-old-rooms
+
+jobs:
+  delete:
+    if: github.event_name == 'workflow_dispatch' || vars.DELETE_OLD_ROOMS == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Delete
+        run: |
+          ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          echo "::add-mask::$ACCESS_TOKEN"
+          export ACCESS_TOKEN
+          node scripts/delete-old-rooms.mjs ${{ inputs.dry_run && '--dry-run' || '' }}
+        env:
+          PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
